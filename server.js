@@ -252,6 +252,15 @@ async function ensureAllTables() {
         await checkAndAddColumn(conn, 'inventory', 'barcode', 'VARCHAR(255)');
         await checkAndAddColumn(conn, 'inventory', 'serialNumber', 'VARCHAR(255)');
         await checkAndAddColumn(conn, 'inventory', 'minStock', 'INT DEFAULT 5');
+        await checkAndAddColumn(conn, 'inventory', 'supplier', 'VARCHAR(255)');
+        await checkAndAddColumn(conn, 'inventory', 'supplierPhone', 'VARCHAR(50)');
+        await checkAndAddColumn(conn, 'inventory', 'supplierAddress', 'TEXT');
+        await checkAndAddColumn(conn, 'inventory', 'totalPurchaseAmount', 'DECIMAL(12,2) DEFAULT 0');
+        await checkAndAddColumn(conn, 'inventory', 'purchasePaidAmount', 'DECIMAL(12,2) DEFAULT 0');
+        await checkAndAddColumn(conn, 'inventory', 'purchaseDueAmount', 'DECIMAL(12,2) DEFAULT 0');
+        await checkAndAddColumn(conn, 'inventory', 'purchasePaymentStatus', 'VARCHAR(50) DEFAULT "Paid"');
+        await checkAndAddColumn(conn, 'inventory', 'purchasePaymentDate', 'VARCHAR(50)');
+        await checkAndAddColumn(conn, 'inventory', 'purchasePaymentHistory', 'JSON');
         
         await checkAndAddColumn(conn, 'sales', 'customerName', 'VARCHAR(255)');
         await checkAndAddColumn(conn, 'sales', 'items', 'JSON');
@@ -273,6 +282,10 @@ async function ensureAllTables() {
         await checkAndAddColumn(conn, 'suppliers', 'phone', 'VARCHAR(20)');
         await checkAndAddColumn(conn, 'suppliers', 'email', 'VARCHAR(255)');
         await checkAndAddColumn(conn, 'suppliers', 'status', 'VARCHAR(50) DEFAULT "Active"');
+        await checkAndAddColumn(conn, 'suppliers', 'totalPurchase', 'DECIMAL(12,2) DEFAULT 0');
+        await checkAndAddColumn(conn, 'suppliers', 'totalPaid', 'DECIMAL(12,2) DEFAULT 0');
+        await checkAndAddColumn(conn, 'suppliers', 'totalDue', 'DECIMAL(12,2) DEFAULT 0');
+        await checkAndAddColumn(conn, 'suppliers', 'paymentHistory', 'JSON');
         
         await checkAndAddColumn(conn, 'customers', 'email', 'VARCHAR(255)');
         await checkAndAddColumn(conn, 'customers', 'address', 'TEXT');

@@ -1313,7 +1313,10 @@ const useData = (user: any) => {
         ...item,
         quantity: n(item.quantity),
         price: n(item.price),
-        minStock: n(item.minStock)
+        minStock: n(item.minStock),
+        totalPurchaseAmount: n(item.totalPurchaseAmount),
+        purchasePaidAmount: n(item.purchasePaidAmount),
+        purchaseDueAmount: n(item.purchaseDueAmount)
       };
     }
     if (key === 'sales') {
@@ -1383,7 +1386,36 @@ const useData = (user: any) => {
             if (Array.isArray(data)) {
               const sanitizedData = data.map(item => sanitizeItem(entity, item));
               
-              if (entity === 'sales') {
+              if (entity === 'inventory') {
+                const formattedInv = sanitizedData.map((inv: any) => {
+                  let serials = [];
+                  let history = [];
+                  try {
+                    serials = typeof inv.serialNumbers === 'string' ? JSON.parse(inv.serialNumbers) : (inv.serialNumbers || []);
+                  } catch (e) { serials = []; }
+                  try {
+                    history = typeof inv.purchasePaymentHistory === 'string' ? JSON.parse(inv.purchasePaymentHistory) : (inv.purchasePaymentHistory || []);
+                  } catch (e) { history = []; }
+                  return {
+                    ...inv,
+                    serialNumbers: Array.isArray(serials) ? serials : [],
+                    purchasePaymentHistory: Array.isArray(history) ? history : []
+                  };
+                });
+                setInventory(formattedInv);
+              } else if (entity === 'suppliers') {
+                const formattedSup = sanitizedData.map((sup: any) => {
+                  let history = [];
+                  try {
+                    history = typeof sup.paymentHistory === 'string' ? JSON.parse(sup.paymentHistory) : (sup.paymentHistory || []);
+                  } catch (e) { history = []; }
+                  return {
+                    ...sup,
+                    paymentHistory: Array.isArray(history) ? history : []
+                  };
+                });
+                setSuppliers(formattedSup);
+              } else if (entity === 'sales') {
                 const formattedSales = sanitizedData.map((s: any) => {
                   let items = [];
                   try {
@@ -2157,6 +2189,14 @@ const Dashboard = ({ data, user: propUser }: any) => {
   // Final Net Result: (Current Profit - Current Loss) - operating expenses
   const finalNetResult = (grossSalesProfit - grossSalesLoss) - totalExpenses;
 
+  // Supplier Due Calculation for Dashboard (Requirement 4)
+  const totalSupplierDue = (data.inventory || []).reduce((sum: number, p: any) => {
+    if (p.purchaseDueAmount !== undefined && p.purchaseDueAmount !== null && p.purchaseDueAmount !== "") {
+      return sum + (Number(p.purchaseDueAmount) || 0);
+    }
+    return sum;
+  }, 0);
+
   // Calculate Daily Stats for Chart
   let chartDates = Array.from({ length: 7 }, (_, i) => {
     const d = new Date();
@@ -2389,7 +2429,7 @@ const Dashboard = ({ data, user: propUser }: any) => {
     { 
       key: 'sales', 
       type: 'due', 
-      label: lang === 'bn' ? 'মোট বকেয়া' : (t('totalDue') || 'Total Due'), 
+      label: lang === 'bn' ? 'কাস্টমার বকেয়া' : (t('totalDue') || 'Customer Due'), 
       value: formatCurrency(totalOutstandingDue, 0), 
       icon: Clock, 
       color: totalOutstandingDue > 0 ? 'bg-amber-500' : 'bg-slate-500',
@@ -2397,6 +2437,17 @@ const Dashboard = ({ data, user: propUser }: any) => {
         ? (lang === 'bn' ? `${toBengaliNumber(dueCustomersList.length)} জন বাকিদার` : `${dueCustomersList.length} customers`)
         : (lang === 'bn' ? 'পরিশোধিত' : 'Cleared'),
       onClick: () => setShowAllDuesModal(true)
+    },
+    { 
+      key: 'suppliers', 
+      type: 'supplierDue', 
+      label: lang === 'bn' ? 'সাপ্লায়ার বকেয়া' : 'Supplier Due', 
+      value: formatCurrency(totalSupplierDue, 0), 
+      icon: AlertCircle, 
+      color: totalSupplierDue > 0 ? 'bg-rose-500' : 'bg-slate-500',
+      badge: totalSupplierDue > 0 
+        ? (lang === 'bn' ? 'পরিশোধ বাকি' : 'Payment Due')
+        : (lang === 'bn' ? 'পরিশোধিত' : 'Cleared')
     },
     { key: 'expenses', type: 'expense', label: t('totalExpenses'), value: formatCurrency(totalExpenses, 0), icon: Receipt, color: 'bg-orange-500' },
     { key: 'returns', type: 'refund', label: t('totalRefunds'), value: formatCurrency(totalRefunds, 0), icon: RotateCcw, color: 'bg-slate-500' },
@@ -4160,6 +4211,12 @@ const Inventory = ({ data }: any) => {
     serialNumber: '',
     supplier: '',
     customSupplier: '',
+    supplierPhone: '',
+    supplierAddress: '',
+    totalPurchaseAmount: '',
+    purchasePaidAmount: '',
+    purchasePaymentMethod: 'Cash',
+    purchasePaymentDate: getTodayStr(),
     warranty: 'No Warranty',
     customWarranty: '',
     trackingType: 'serial' as 'serial' | 'manual',
@@ -4232,6 +4289,8 @@ const Inventory = ({ data }: any) => {
         modelNumber: profile.modelNumber || prev.modelNumber,
         supplier: isCustomS ? '__custom__' : (profile.supplier || prev.supplier),
         customSupplier: isCustomS ? (profile.supplier || '') : prev.customSupplier,
+        supplierPhone: profile.supplierPhone || prev.supplierPhone,
+        supplierAddress: profile.supplierAddress || prev.supplierAddress,
         warranty: isCustomW ? 'Custom' : (profile.warranty || 'No Warranty'),
         customWarranty: isCustomW ? profile.warranty : '',
         trackingType: profile.trackingType || prev.trackingType,
@@ -4502,11 +4561,42 @@ const Inventory = ({ data }: any) => {
       ? newItem.serialNumbers.length
       : parseBanglaInt(newItem.quantity);
 
+    // Compute Due Payment Management metrics
+    const unitBuyPrice = parseBanglaFloat(newItem.price, 0) || 0;
+    const computedTotalPurchase = (newItem.totalPurchaseAmount !== '' && newItem.totalPurchaseAmount !== undefined && newItem.totalPurchaseAmount !== null)
+      ? parseBanglaFloat(newItem.totalPurchaseAmount, 0)
+      : (unitBuyPrice * finalQuantity);
+    const parsedPaid = (newItem.purchasePaidAmount !== '' && newItem.purchasePaidAmount !== undefined && newItem.purchasePaidAmount !== null)
+      ? parseBanglaFloat(newItem.purchasePaidAmount, 0)
+      : computedTotalPurchase; // Default to fully paid if not specified
+    const computedDue = Math.max(0, computedTotalPurchase - parsedPaid);
+    const computedStatus = computedDue <= 0 ? 'Paid' : (parsedPaid > 0 ? 'Partially Paid' : 'Due');
+    const paymentDateStr = newItem.purchasePaymentDate || getTodayStr();
+
+    let initialPaymentHistory = editingItem?.purchasePaymentHistory || [];
+    if (!editingItem && parsedPaid > 0) {
+      initialPaymentHistory = [{
+        id: `${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+        date: paymentDateStr,
+        amount: parsedPaid,
+        method: newItem.purchasePaymentMethod || 'Cash',
+        note: 'Initial purchase payment at product creation'
+      }];
+    }
+
     const payload = {
       ...newItem,
       supplier: finalSupplier,
+      supplierPhone: (newItem.supplierPhone || '').trim(),
+      supplierAddress: (newItem.supplierAddress || '').trim(),
+      totalPurchaseAmount: computedTotalPurchase,
+      purchasePaidAmount: parsedPaid,
+      purchaseDueAmount: computedDue,
+      purchasePaymentStatus: computedStatus,
+      purchasePaymentDate: paymentDateStr,
+      purchasePaymentHistory: initialPaymentHistory,
       quantity: finalQuantity,
-      price: parseBanglaFloat(newItem.price),
+      price: unitBuyPrice,
       minStock: parseBanglaInt(newItem.minStock),
       barcode: cleanBarcode,
       serialNumber: cleanSerial,
@@ -4515,14 +4605,31 @@ const Inventory = ({ data }: any) => {
       serialNumbers: newItem.trackingType === 'serial' ? newItem.serialNumbers : []
     };
 
-    // Auto-save new supplier to saved suppliers list if not already saved
-    if (finalSupplier && !(data.suppliers || []).some((s: any) => (s.name || '').trim().toLowerCase() === finalSupplier.toLowerCase())) {
-      data.addSupplier({
-        name: finalSupplier,
-        category: 'General',
-        contact: '',
-        address: ''
-      });
+    // Auto-save or sync supplier info (Phone, Address, Contact)
+    if (finalSupplier) {
+      const existingSupplier = (data.suppliers || []).find((s: any) => (s.name || '').trim().toLowerCase() === finalSupplier.toLowerCase());
+      if (!existingSupplier) {
+        data.addSupplier({
+          name: finalSupplier,
+          category: newItem.category || 'General',
+          contact: (newItem.supplierPhone || '').trim(),
+          phone: (newItem.supplierPhone || '').trim(),
+          address: (newItem.supplierAddress || '').trim(),
+          status: 'Active'
+        });
+      } else if (newItem.supplierPhone || newItem.supplierAddress) {
+        const updateFields: any = {};
+        if (newItem.supplierPhone && !existingSupplier.contact) {
+          updateFields.contact = newItem.supplierPhone.trim();
+          updateFields.phone = newItem.supplierPhone.trim();
+        }
+        if (newItem.supplierAddress && !existingSupplier.address) {
+          updateFields.address = newItem.supplierAddress.trim();
+        }
+        if (Object.keys(updateFields).length > 0) {
+          data.editItem('suppliers', existingSupplier.id, updateFields, data.setSuppliers);
+        }
+      }
     }
 
     if (editingItem) {
@@ -4547,6 +4654,7 @@ const Inventory = ({ data }: any) => {
     const isCustomW = !['No Warranty', '6 Months', '1 Year', '2 Years', '3 Years'].includes(item.warranty);
     const isCustomS = Boolean(item.supplier && !(data.suppliers || []).some((s: any) => (s.name || '').trim().toLowerCase() === String(item.supplier).trim().toLowerCase()));
 
+    const matchingSup = (data.suppliers || []).find((s: any) => (s.name || '').trim().toLowerCase() === (item.supplier || '').trim().toLowerCase());
     setNewItem({
       name: item.name || '',
       category: item.category || '',
@@ -4559,6 +4667,12 @@ const Inventory = ({ data }: any) => {
       serialNumber: item.serialNumber || item.barcode || '',
       supplier: isCustomS ? '__custom__' : (item.supplier || ''),
       customSupplier: isCustomS ? (item.supplier || '') : '',
+      supplierPhone: item.supplierPhone || matchingSup?.contact || matchingSup?.phone || '',
+      supplierAddress: item.supplierAddress || matchingSup?.address || '',
+      totalPurchaseAmount: (item.totalPurchaseAmount !== undefined && item.totalPurchaseAmount !== null) ? item.totalPurchaseAmount.toString() : ((Number(item.price) || 0) * (Number(item.quantity) || 0)).toString(),
+      purchasePaidAmount: (item.purchasePaidAmount !== undefined && item.purchasePaidAmount !== null) ? item.purchasePaidAmount.toString() : '',
+      purchasePaymentMethod: 'Cash',
+      purchasePaymentDate: item.purchasePaymentDate || getTodayStr(),
       warranty: isCustomW && item.warranty ? 'Custom' : (item.warranty || 'No Warranty'),
       customWarranty: isCustomW ? (item.warranty || '') : '',
       trackingType: itemTracking,
@@ -5082,28 +5196,34 @@ const Inventory = ({ data }: any) => {
             </div>
           </div>
 
-          {/* Supplier Selection (Requirement 6: Auto-loads pre-saved suppliers) */}
-          <div>
-            <label className="block text-xs font-bold text-slate-700 uppercase mb-1 flex items-center justify-between">
-              <span>{lang === 'bn' ? 'সরবরাহকারী (Supplier Selection)' : 'Supplier Selection'}</span>
-              <span className="text-[11px] text-emerald-600 font-semibold lowercase">
+          {/* 1. Supplier Information Section (Requirement 1) */}
+          <div className="p-4 bg-slate-50/80 rounded-2xl border border-slate-200/80 space-y-3">
+            <div className="flex items-center justify-between">
+              <label className="block text-xs font-bold text-slate-800 uppercase flex items-center gap-1.5">
+                <Truck size={15} className="text-blue-600" />
+                <span>{lang === 'bn' ? 'সাপ্লায়ার তথ্য (Supplier Information)' : 'Supplier Information'}</span>
+              </label>
+              <span className="text-[11px] text-blue-600 font-semibold lowercase">
                 {data.suppliers?.length > 0 ? `${data.suppliers.length} saved suppliers` : ''}
               </span>
-            </label>
+            </div>
             <div className="relative">
               <select
                 value={newItem.supplier}
                 onChange={e => {
                   const val = e.target.value;
+                  const selectedSup = (data.suppliers || []).find((s: any) => s.name === val);
                   setNewItem(prev => ({
                     ...prev,
                     supplier: val,
-                    customSupplier: val === '__custom__' ? prev.customSupplier : ''
+                    customSupplier: val === '__custom__' ? prev.customSupplier : '',
+                    supplierPhone: selectedSup ? (selectedSup.contact || selectedSup.phone || prev.supplierPhone) : prev.supplierPhone,
+                    supplierAddress: selectedSup ? (selectedSup.address || prev.supplierAddress) : prev.supplierAddress
                   }));
                 }}
-                className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 outline-none text-sm font-medium text-slate-800"
+                className="w-full px-3 py-2.5 bg-white border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500/20 outline-none text-sm font-medium text-slate-800"
               >
-                <option value="">{lang === 'bn' ? '-- সরবরাহকারী নির্বাচন করুন --' : '-- Select Supplier --'}</option>
+                <option value="">{lang === 'bn' ? '-- সরবরাহকারী নির্বাচন করুন (ঐচ্ছিক) --' : '-- Select Supplier (Optional) --'}</option>
                 {(data.suppliers || []).map((s: any) => (
                   <option key={s.id || s.name} value={s.name}>
                     {s.name} {s.contact ? `• ${s.contact}` : ''} {s.category ? `(${s.category})` : ''}
@@ -5113,23 +5233,51 @@ const Inventory = ({ data }: any) => {
               </select>
             </div>
             {newItem.supplier === '__custom__' && (
-              <div className="mt-2 space-y-1">
-                <label className="block text-[11px] font-semibold text-slate-600">
-                  {lang === 'bn' ? 'কাস্টম সরবরাহকারীর নাম (Custom Supplier Name):' : 'Custom Supplier Name:'}
+              <div className="space-y-1">
+                <label className="block text-[11px] font-semibold text-slate-700">
+                  {lang === 'bn' ? 'সাপ্লায়ারের নাম (Supplier Name) *' : 'Supplier Name *'}
                 </label>
                 <input
                   type="text"
                   value={newItem.customSupplier}
-                  placeholder={lang === 'bn' ? 'নতুন সরবরাহকারীর নাম লিখুন (যেমন: রহিম ট্রেডার্স, স্যামসাং বিডি)' : 'Enter custom supplier name (e.g. Rahim Traders)'}
+                  placeholder={lang === 'bn' ? 'সাপ্লায়ারের নাম লিখুন (যেমন: রহিম ট্রেডার্স, স্যামসাং বিডি)' : 'Enter supplier name (e.g. Rahim Traders)'}
                   onChange={e => {
                     const val = e.target.value;
                     setNewItem(prev => ({ ...prev, customSupplier: val }));
                   }}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 outline-none text-sm font-medium text-slate-800"
+                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500/20 outline-none text-sm font-medium text-slate-800"
                   autoFocus
                 />
               </div>
             )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1 flex items-center gap-1">
+                  <Users size={12} className="text-slate-500" />
+                  <span>{lang === 'bn' ? 'যোগাযোগের নম্বর (Phone Number)' : 'Phone Number'}</span>
+                </label>
+                <input
+                  type="text"
+                  value={newItem.supplierPhone}
+                  placeholder="e.g. 017XXXXXXXX"
+                  onChange={e => setNewItem(prev => ({ ...prev, supplierPhone: e.target.value }))}
+                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500/20 outline-none text-xs text-slate-800"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1 flex items-center gap-1">
+                  <MapPin size={12} className="text-slate-500" />
+                  <span>{lang === 'bn' ? 'সম্পূর্ণ ঠিকানা (Address)' : 'Address'}</span>
+                </label>
+                <input
+                  type="text"
+                  value={newItem.supplierAddress}
+                  placeholder={lang === 'bn' ? 'দোকান / অফিস ঠিকানা' : 'Office / Shop Address'}
+                  onChange={e => setNewItem(prev => ({ ...prev, supplierAddress: e.target.value }))}
+                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500/20 outline-none text-xs text-slate-800"
+                />
+              </div>
+            </div>
           </div>
 
           {/* Warranty / Guarantee (Requirement 7) */}
@@ -5425,6 +5573,107 @@ const Inventory = ({ data }: any) => {
               />
             </div>
           </div>
+
+          {/* 2. Supplier Due Payment Section (Requirement 2) */}
+          {(() => {
+            const currentQty = newItem.trackingType === "serial" ? newItem.serialNumbers.length : (parseBanglaInt(newItem.quantity, 0) || 0);
+            const currentUnitBuy = parseBanglaFloat(newItem.price, 0) || 0;
+            const autoCalculatedTotal = currentUnitBuy * currentQty;
+            const enteredTotal = (newItem.totalPurchaseAmount !== "" && newItem.totalPurchaseAmount !== undefined && newItem.totalPurchaseAmount !== null)
+              ? parseBanglaFloat(newItem.totalPurchaseAmount, 0)
+              : autoCalculatedTotal;
+            const enteredPaid = (newItem.purchasePaidAmount !== "" && newItem.purchasePaidAmount !== undefined && newItem.purchasePaidAmount !== null)
+              ? parseBanglaFloat(newItem.purchasePaidAmount, 0)
+              : enteredTotal;
+            const calculatedDue = Math.max(0, enteredTotal - enteredPaid);
+            const statusLabel = calculatedDue <= 0 ? "Paid" : (enteredPaid > 0 ? "Partially Paid" : "Due");
+            const statusColor = calculatedDue <= 0 ? "bg-emerald-100 text-emerald-700 border-emerald-300" : (enteredPaid > 0 ? "bg-amber-100 text-amber-700 border-amber-300" : "bg-red-100 text-red-700 border-red-300");
+
+            return (
+              <div className="p-4 bg-amber-50/50 rounded-2xl border border-amber-200/70 space-y-3">
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-bold text-slate-800 uppercase flex items-center gap-1.5">
+                    <Receipt size={15} className="text-amber-600" />
+                    <span>{lang === "bn" ? "সাপ্লায়ার পেমেন্ট ও বকেয়া হিসাব (Supplier Due Payment)" : "Supplier Due Payment Management"}</span>
+                  </label>
+                  <span className={cn("px-2.5 py-0.5 text-xs font-extrabold rounded-full border", statusColor)}>
+                    {statusLabel}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1 flex items-center justify-between">
+                      <span>{lang === "bn" ? "মোট ক্রয়মূল্য (Total Purchase)" : "Total Purchase"}</span>
+                      {autoCalculatedTotal > 0 && (
+                        <span className="text-[10px] text-slate-400 font-normal">
+                          {currentQty} × {formatCurrency(currentUnitBuy)}
+                        </span>
+                      )}
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={newItem.totalPurchaseAmount !== "" ? newItem.totalPurchaseAmount : (autoCalculatedTotal > 0 ? autoCalculatedTotal : "")}
+                      placeholder={autoCalculatedTotal > 0 ? autoCalculatedTotal.toString() : "0.00"}
+                      onChange={e => setNewItem(prev => ({ ...prev, totalPurchaseAmount: e.target.value }))}
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl focus:ring-2 focus:ring-amber-500/20 outline-none text-sm font-bold text-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      {lang === "bn" ? "পরিশোধিত টাকা (Paid Amount)" : "Paid Amount"}
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={newItem.purchasePaidAmount}
+                      placeholder={lang === "bn" ? "সম্পূর্ণ পরিশোধ হলে ফাঁকা রাখুন" : "Leave empty if fully paid"}
+                      onChange={e => setNewItem(prev => ({ ...prev, purchasePaidAmount: e.target.value }))}
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 outline-none text-sm font-bold text-emerald-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      {lang === "bn" ? "বকেয়া টাকা (Due Amount)" : "Due Amount"}
+                    </label>
+                    <div className="w-full px-3 py-2 bg-slate-100 border border-slate-200 rounded-xl text-sm font-black text-rose-600">
+                      {formatCurrency(calculatedDue)}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      {lang === "bn" ? "পেমেন্ট মাধ্যম (Payment Method)" : "Payment Method"}
+                    </label>
+                    <select
+                      value={newItem.purchasePaymentMethod || "Cash"}
+                      onChange={e => setNewItem(prev => ({ ...prev, purchasePaymentMethod: e.target.value }))}
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl focus:ring-2 focus:ring-amber-500/20 outline-none text-xs font-semibold text-slate-800"
+                    >
+                      <option value="Cash">Cash (নগদ)</option>
+                      <option value="Bank Transfer">Bank Transfer (ব্যাংক)</option>
+                      <option value="bKash / Mobile Banking">bKash / Mobile Banking</option>
+                      <option value="Cheque">Cheque (চেক)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      {lang === "bn" ? "পেমেন্টের তারিখ (Payment Date)" : "Payment Date"}
+                    </label>
+                    <input
+                      type="date"
+                      value={newItem.purchasePaymentDate || getTodayStr()}
+                      onChange={e => setNewItem(prev => ({ ...prev, purchasePaymentDate: e.target.value }))}
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl focus:ring-2 focus:ring-amber-500/20 outline-none text-xs text-slate-800"
+                    />
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Barcode and Min Stock */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -9207,16 +9456,147 @@ const Sales = ({ data }: any) => {
 
 const Suppliers = ({ data }: any) => {
   const { hasPermission } = useAuth();
+  const { formatCurrency, toBengaliNumber } = useCurrency();
+  const { t, lang } = useTranslation();
+
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingSupplier, setEditingSupplier] = useState<any>(null);
   const [isViewModalOpen, setIsViewModalOpen] = useState(false);
   const [selectedSupplier, setSelectedSupplier] = useState<any>(null);
-  const [newSupplier, setNewSupplier] = useState({ name: '', category: '', contact: '', address: '' });
-  const { formatCurrency } = useCurrency();
+  const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+  const [paymentSupplier, setPaymentSupplier] = useState<any>(null);
 
-  const handleAdd = (e: FormEvent) => {
+  const [paymentAmount, setPaymentAmount] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState("Cash");
+  const [paymentDate, setPaymentDate] = useState(getTodayStr());
+  const [paymentNote, setPaymentNote] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+
+  const initialSupplierForm = {
+    name: "",
+    category: "General",
+    contact: "",
+    phone: "",
+    email: "",
+    address: ""
+  };
+  const [newSupplier, setNewSupplier] = useState(initialSupplierForm);
+
+  // Helper to compute supplier aggregate metrics from inventory purchases
+  const getSupplierMetrics = (supplier: any) => {
+    const sName = (supplier?.name || "").trim().toLowerCase();
+    const relatedProducts = (data.inventory || []).filter((p: any) =>
+      (p.supplier || "").trim().toLowerCase() === sName
+    );
+
+    const totalPurchase = relatedProducts.reduce((sum: number, p: any) => {
+      const pAmt = Number(p.totalPurchaseAmount);
+      if (!isNaN(pAmt) && pAmt > 0) return sum + pAmt;
+      const computed = (Number(p.price) || 0) * (Number(p.quantity) || 0);
+      return sum + computed;
+    }, 0);
+
+    const totalPaid = relatedProducts.reduce((sum: number, p: any) => {
+      if (p.purchasePaidAmount !== undefined && p.purchasePaidAmount !== null && p.purchasePaidAmount !== "") {
+        return sum + (Number(p.purchasePaidAmount) || 0);
+      }
+      return sum + (Number(p.totalPurchaseAmount) || ((Number(p.price) || 0) * (Number(p.quantity) || 0)));
+    }, 0);
+
+    const totalDue = Math.max(0, totalPurchase - totalPaid);
+
+    // Aggregate payment history from all products under this supplier plus supplier-level payments
+    let combinedHistory: any[] = [];
+    relatedProducts.forEach((p: any) => {
+      if (Array.isArray(p.purchasePaymentHistory)) {
+        p.purchasePaymentHistory.forEach((h: any) => {
+          combinedHistory.push({
+            ...h,
+            productName: p.name,
+            productId: p.id
+          });
+        });
+      }
+    });
+
+    if (Array.isArray(supplier.paymentHistory)) {
+      supplier.paymentHistory.forEach((h: any) => {
+        combinedHistory.push({
+          ...h,
+          productName: h.productName || "Direct Supplier Payment"
+        });
+      });
+    }
+
+    combinedHistory.sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
+
+    return {
+      totalPurchase,
+      totalPaid,
+      totalDue,
+      productCount: relatedProducts.length,
+      relatedProducts,
+      paymentHistory: combinedHistory
+    };
+  };
+
+  // Grand totals across all suppliers
+  const overallMetrics = React.useMemo(() => {
+    let grandPurchase = 0;
+    let grandPaid = 0;
+    let grandDue = 0;
+    let dueSuppliersCount = 0;
+
+    (data.suppliers || []).forEach((sup: any) => {
+      const m = getSupplierMetrics(sup);
+      grandPurchase += m.totalPurchase;
+      grandPaid += m.totalPaid;
+      grandDue += m.totalDue;
+      if (m.totalDue > 0) dueSuppliersCount++;
+    });
+
+    return { grandPurchase, grandPaid, grandDue, dueSuppliersCount };
+  }, [data.suppliers, data.inventory]);
+
+  const handleOpenAdd = () => {
+    setEditingSupplier(null);
+    setNewSupplier(initialSupplierForm);
+    setIsModalOpen(true);
+  };
+
+  const handleOpenEdit = (sup: any) => {
+    setEditingSupplier(sup);
+    setNewSupplier({
+      name: sup.name || "",
+      category: sup.category || "General",
+      contact: sup.contact || sup.phone || "",
+      phone: sup.phone || sup.contact || "",
+      email: sup.email || "",
+      address: sup.address || ""
+    });
+    setIsModalOpen(true);
+  };
+
+  const handleSaveSupplier = (e: FormEvent) => {
     e.preventDefault();
-    data.addSupplier(newSupplier);
-    setNewSupplier({ name: '', category: '', contact: '', address: '' });
+    const payload = {
+      ...newSupplier,
+      name: newSupplier.name.trim(),
+      contact: (newSupplier.phone || newSupplier.contact).trim(),
+      phone: (newSupplier.phone || newSupplier.contact).trim(),
+      category: newSupplier.category.trim() || "General",
+      address: newSupplier.address.trim(),
+      status: "Active"
+    };
+
+    if (editingSupplier) {
+      data.editItem("suppliers", editingSupplier.id, payload, data.setSuppliers);
+    } else {
+      data.addSupplier(payload);
+    }
+
+    setNewSupplier(initialSupplierForm);
+    setEditingSupplier(null);
     setIsModalOpen(false);
   };
 
@@ -9225,154 +9605,689 @@ const Suppliers = ({ data }: any) => {
     setIsViewModalOpen(true);
   };
 
+  const handleOpenPayment = (supplier: any) => {
+    setPaymentSupplier(supplier);
+    const m = getSupplierMetrics(supplier);
+    setPaymentAmount(m.totalDue > 0 ? String(m.totalDue) : "");
+    setPaymentMethod("Cash");
+    setPaymentDate(getTodayStr());
+    setPaymentNote("");
+    setIsPaymentModalOpen(true);
+  };
+
+  const handleProcessSupplierPayment = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!paymentSupplier) return;
+    const payAmt = parseBanglaFloat(paymentAmount, 0);
+    if (payAmt <= 0) {
+      alert(lang === "bn" ? "অনুগ্রহ করে বৈধ পেমেন্টের পরিমাণ লিখুন।" : "Please enter a valid payment amount.");
+      return;
+    }
+
+    let remaining = payAmt;
+    const sName = (paymentSupplier.name || "").trim().toLowerCase();
+    const dueProducts = (data.inventory || [])
+      .filter((p: any) => (p.supplier || "").trim().toLowerCase() === sName && (Number(p.purchaseDueAmount) || 0) > 0)
+      .sort((a: any, b: any) => new Date(a.date || 0).getTime() - new Date(b.date || 0).getTime());
+
+    dueProducts.forEach((prod: any) => {
+      if (remaining <= 0) return;
+      const currentDue = Number(prod.purchaseDueAmount) || 0;
+      const currentPaid = Number(prod.purchasePaidAmount) || 0;
+      const payThis = Math.min(remaining, currentDue);
+      const newPaid = currentPaid + payThis;
+      const newDue = currentDue - payThis;
+      const newStatus = newDue <= 0 ? "Paid" : "Partially Paid";
+      const existingHistory = Array.isArray(prod.purchasePaymentHistory) ? [...prod.purchasePaymentHistory] : [];
+
+      existingHistory.push({
+        id: `${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+        date: paymentDate || getTodayStr(),
+        amount: payThis,
+        method: paymentMethod,
+        note: paymentNote || "Due clearing payment"
+      });
+
+      data.editItem("inventory", prod.id, {
+        purchasePaidAmount: newPaid,
+        purchaseDueAmount: newDue,
+        purchasePaymentStatus: newStatus,
+        purchasePaymentHistory: existingHistory
+      }, data.setInventory);
+
+      remaining -= payThis;
+    });
+
+    // Record at supplier level
+    const existingSupHistory = Array.isArray(paymentSupplier.paymentHistory) ? [...paymentSupplier.paymentHistory] : [];
+    existingSupHistory.push({
+      id: `${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+      date: paymentDate || getTodayStr(),
+      amount: payAmt,
+      method: paymentMethod,
+      note: paymentNote || "Direct Supplier Due Payment"
+    });
+
+    data.editItem("suppliers", paymentSupplier.id, {
+      paymentHistory: existingSupHistory
+    }, data.setSuppliers);
+
+    setIsPaymentModalOpen(false);
+    setPaymentSupplier(null);
+    setPaymentAmount("");
+    setPaymentNote("");
+
+    // Refresh view modal if opened
+    if (selectedSupplier && selectedSupplier.id === paymentSupplier.id) {
+      const updatedSup = (data.suppliers || []).find((s: any) => s.id === paymentSupplier.id) || paymentSupplier;
+      setSelectedSupplier({ ...updatedSup, paymentHistory: existingSupHistory });
+    }
+  };
+
+  const filteredSuppliers = (data.suppliers || []).filter((s: any) => {
+    const q = searchQuery.toLowerCase().trim();
+    if (!q) return true;
+    return (
+      (s.name || "").toLowerCase().includes(q) ||
+      (s.contact || "").toLowerCase().includes(q) ||
+      (s.phone || "").toLowerCase().includes(q) ||
+      (s.category || "").toLowerCase().includes(q) ||
+      (s.address || "").toLowerCase().includes(q)
+    );
+  });
+
   return (
     <div className="space-y-6">
-      <PageHeader 
-        title="Suppliers" 
-        description="Manage your supply chain partners." 
-        action={hasPermission('suppliers', 'edit') ? "Add Supplier" : null} 
-        onAction={() => setIsModalOpen(true)}
-      />
-      {data.suppliers.length > 0 ? (
+      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+        <div>
+          <h2 className="text-2xl font-black text-slate-900 tracking-tight flex items-center gap-2">
+            <Truck className="text-blue-600" />
+            <span>{lang === "bn" ? "সাপ্লায়ার ম্যানেজমেন্ট (Suppliers)" : "Supplier Management"}</span>
+          </h2>
+          <p className="text-sm text-slate-500 mt-1">
+            {lang === "bn"
+              ? "সাপ্লায়ারের তথ্য, কেনাকাটার হিসাব, পরিশোধ ও বকেয়া টাকা পরিচালনা করুন।"
+              : "Track vendors, product purchases, paid amounts, and outstanding due balances."}
+          </p>
+        </div>
+        {hasPermission("suppliers", "edit") && (
+          <button
+            onClick={handleOpenAdd}
+            className="flex items-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold shadow-md shadow-blue-600/20 active:scale-95 transition-all cursor-pointer"
+          >
+            <Plus size={18} />
+            <span>{lang === "bn" ? "+ নতুন সাপ্লায়ার যোগ করুন" : "+ Add Supplier"}</span>
+          </button>
+        )}
+      </div>
+
+      {/* 4. Total Supplier Due & Overview Cards (Requirement 4) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <Card className="p-5 border-l-4 border-l-blue-500 flex items-center justify-between">
+          <div>
+            <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">
+              {lang === "bn" ? "মোট সাপ্লায়ার" : "Total Suppliers"}
+            </p>
+            <h3 className="text-2xl font-black text-slate-900 mt-1">
+              {lang === "bn" ? toBengaliNumber(data.suppliers.length) : data.suppliers.length}
+            </h3>
+          </div>
+          <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center font-bold">
+            <Truck size={24} />
+          </div>
+        </Card>
+
+        <Card className="p-5 border-l-4 border-l-indigo-500 flex items-center justify-between">
+          <div>
+            <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">
+              {lang === "bn" ? "মোট ক্রয়মূল্য (Purchases)" : "Total Purchases"}
+            </p>
+            <h3 className="text-2xl font-black text-indigo-700 mt-1">
+              {formatCurrency(overallMetrics.grandPurchase)}
+            </h3>
+          </div>
+          <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold">
+            <Package size={24} />
+          </div>
+        </Card>
+
+        <Card className="p-5 border-l-4 border-l-emerald-500 flex items-center justify-between">
+          <div>
+            <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">
+              {lang === "bn" ? "মোট পরিশোধ (Paid)" : "Total Paid"}
+            </p>
+            <h3 className="text-2xl font-black text-emerald-600 mt-1">
+              {formatCurrency(overallMetrics.grandPaid)}
+            </h3>
+          </div>
+          <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center font-bold">
+            <CheckCircle2 size={24} />
+          </div>
+        </Card>
+
+        <Card className="p-5 border-l-4 border-l-rose-500 flex items-center justify-between bg-rose-50/20">
+          <div>
+            <p className="text-xs font-bold text-rose-700 uppercase tracking-wider flex items-center gap-1">
+              <Clock size={12} />
+              <span>{lang === "bn" ? "মোট সাপ্লায়ার বকেয়া (Total Due)" : "Total Supplier Due"}</span>
+            </p>
+            <h3 className="text-2xl font-black text-rose-600 mt-1">
+              {formatCurrency(overallMetrics.grandDue)}
+            </h3>
+            <p className="text-[11px] text-rose-700/80 font-medium mt-0.5">
+              {overallMetrics.dueSuppliersCount > 0
+                ? (lang === "bn" ? `${toBengaliNumber(overallMetrics.dueSuppliersCount)} জনের কাছে বকেয়া রয়েছে` : `${overallMetrics.dueSuppliersCount} suppliers with due`)
+                : (lang === "bn" ? "সব বকেয়া পরিশোধিত" : "All cleared")}
+            </p>
+          </div>
+          <div className="w-12 h-12 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center font-bold">
+            <AlertCircle size={24} />
+          </div>
+        </Card>
+      </div>
+
+      {/* Search Bar */}
+      <div className="flex items-center gap-3">
+        <div className="relative flex-1">
+          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={e => setSearchQuery(e.target.value)}
+            placeholder={lang === "bn" ? "সাপ্লায়ারের নাম, ফোন, ঠিকানা বা ক্যাটাগরি দিয়ে খুঁজুন..." : "Search suppliers by name, phone, address or category..."}
+            className="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500/20 outline-none text-sm text-slate-800"
+          />
+        </div>
+      </div>
+
+      {/* Suppliers Grid */}
+      {filteredSuppliers.length > 0 ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {data.suppliers.map((item: any) => (
-            <Card key={item.id} className="p-6">
-              <div className="flex items-start justify-between mb-4">
-                <div className="w-12 h-12 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
-                  <Truck size={24} />
-                </div>
-                {hasPermission('suppliers', 'delete') && (
-                  <button 
-                    onClick={() => data.deleteItem('suppliers', item.id, data.setSuppliers)}
-                    className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                  >
-                    <X size={16} />
-                  </button>
-                )}
-              </div>
-              <h4 className="font-bold text-lg text-slate-900">{item.name}</h4>
-              <p className="text-sm text-slate-500 mb-4">{item.category}</p>
-              <div className="space-y-2">
-                <div className="flex items-center gap-2 text-sm text-slate-600">
-                  <Users size={14} className="shrink-0" /> <span>Contact: {item.contact}</span>
-                </div>
-                {item.address && (
-                  <div className="flex items-start gap-2 text-sm text-slate-600">
-                    <MapPin size={14} className="mt-1 shrink-0" /> 
-                    <span>{item.address}</span>
+          {filteredSuppliers.map((item: any) => {
+            const m = getSupplierMetrics(item);
+            const isDue = m.totalDue > 0;
+
+            return (
+              <Card key={item.id} className="p-6 flex flex-col justify-between hover:shadow-lg transition-all border border-slate-100">
+                <div>
+                  <div className="flex items-start justify-between mb-3">
+                    <div className="flex items-center gap-3">
+                      <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center shadow-sm">
+                        <Truck size={24} />
+                      </div>
+                      <div>
+                        <h4 className="font-extrabold text-base text-slate-900 leading-tight">{item.name}</h4>
+                        <span className="text-xs text-slate-400 font-medium">{item.category || "General"}</span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {hasPermission("suppliers", "edit") && (
+                        <button
+                          onClick={() => handleOpenEdit(item)}
+                          className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
+                          title="Edit Supplier"
+                        >
+                          <Edit3 size={15} />
+                        </button>
+                      )}
+                      {hasPermission("suppliers", "delete") && (
+                        <button
+                          onClick={() => {
+                            if (confirm(lang === "bn" ? `আপনি কি নিশ্চিত যে "${item.name}" সাপ্লায়ারকে ডিলিট করতে চান?` : `Are you sure you want to delete supplier "${item.name}"?`)) {
+                              data.deleteItem("suppliers", item.id, data.setSuppliers);
+                            }
+                          }}
+                          className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                          title="Delete Supplier"
+                        >
+                          <X size={15} />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                )}
-              </div>
-              <div className="flex items-center gap-2 mt-6">
-                <button 
-                  onClick={() => handleView(item)}
-                  className="flex-1 py-2 text-sm font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 rounded-xl transition-colors"
-                >
-                  View Details
-                </button>
-              </div>
-            </Card>
-          ))}
+
+                  {/* Contact & Address */}
+                  <div className="space-y-1.5 text-xs text-slate-600 mb-4 pt-1">
+                    {(item.contact || item.phone) && (
+                      <div className="flex items-center gap-2">
+                        <Users size={13} className="text-slate-400 shrink-0" />
+                        <span className="font-semibold text-slate-700">{item.contact || item.phone}</span>
+                      </div>
+                    )}
+                    {item.address && (
+                      <div className="flex items-start gap-2">
+                        <MapPin size={13} className="text-slate-400 shrink-0 mt-0.5" />
+                        <span className="line-clamp-1">{item.address}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Financial Due Summary Box */}
+                  <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-100 space-y-2 mb-4">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-500">{lang === "bn" ? "মোট ক্রয়:" : "Total Purchase:"}</span>
+                      <span className="font-bold text-slate-900">{formatCurrency(m.totalPurchase)}</span>
+                    </div>
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-500">{lang === "bn" ? "পরিশোধিত:" : "Paid:"}</span>
+                      <span className="font-bold text-emerald-600">{formatCurrency(m.totalPaid)}</span>
+                    </div>
+                    <div className="pt-1.5 border-t border-slate-200/60 flex items-center justify-between text-xs font-black">
+                      <span className={isDue ? "text-rose-700" : "text-slate-600"}>
+                        {lang === "bn" ? "বর্তমান বকেয়া (Due):" : "Current Due:"}
+                      </span>
+                      <span className={cn("px-2 py-0.5 rounded-lg text-xs font-black", isDue ? "bg-rose-100 text-rose-700" : "bg-emerald-100 text-emerald-700")}>
+                        {formatCurrency(m.totalDue)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Actions Row */}
+                <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
+                  <button
+                    onClick={() => handleView(item)}
+                    className="flex-1 py-2 text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-xl transition-colors cursor-pointer"
+                  >
+                    {lang === "bn" ? "বিস্তারিত দেখুন" : "View Details"}
+                  </button>
+                  {isDue && hasPermission("suppliers", "edit") && (
+                    <button
+                      onClick={() => handleOpenPayment(item)}
+                      className="px-3.5 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow-sm transition-all cursor-pointer flex items-center gap-1"
+                    >
+                      <DollarSign size={13} />
+                      <span>{lang === "bn" ? "পেমেন্ট দিন" : "Pay Due"}</span>
+                    </button>
+                  )}
+                </div>
+              </Card>
+            );
+          })}
         </div>
       ) : (
         <Card>
-          <EmptyState 
-            icon={Truck} 
-            title="No suppliers yet" 
-            description="Keep track of your vendors and supply chain partners here."
-            action={hasPermission('suppliers', 'edit') ? "Add Supplier" : null}
-            onAction={() => setIsModalOpen(true)}
+          <EmptyState
+            icon={Truck}
+            title={searchQuery ? (lang === "bn" ? "কোনো সাপ্লায়ার পাওয়া যায়নি" : "No suppliers match search") : (lang === "bn" ? "এখনো কোনো সাপ্লায়ার নেই" : "No suppliers yet")}
+            description={lang === "bn" ? "নতুন সাপ্লায়ার যোগ করুন বা ইনভেন্টরিতে প্রোডাক্ট যুক্ত করার সময় সাপ্লায়ার তথ্য সেভ করুন।" : "Keep track of your supply partners, purchase dues and payment history."}
+            action={hasPermission("suppliers", "edit") ? (lang === "bn" ? "+ সাপ্লায়ার যোগ করুন" : "Add Supplier") : null}
+            onAction={handleOpenAdd}
           />
         </Card>
       )}
 
-      {/* View Supplier Modal */}
-      <Modal isOpen={isViewModalOpen} onClose={() => setIsViewModalOpen(false)} title="Supplier Details">
-        {selectedSupplier && (
-          <div className="space-y-6">
-            <div className="flex items-center gap-4 p-4 bg-slate-50 rounded-2xl border border-slate-100">
-              <div className="w-16 h-16 rounded-xl bg-blue-100 text-blue-600 flex items-center justify-center text-2xl font-bold">
-                <Truck size={32} />
-              </div>
-              <div>
-                <h3 className="text-xl font-bold text-slate-900">{selectedSupplier.name}</h3>
-                <p className="text-sm text-slate-500">{selectedSupplier.category}</p>
-              </div>
-            </div>
+      {/* 3. Detailed Supplier View Modal (Requirement 3) */}
+      <Modal
+        isOpen={isViewModalOpen}
+        onClose={() => setIsViewModalOpen(false)}
+        title={selectedSupplier ? `${selectedSupplier.name} - ${lang === "bn" ? "বিস্তারিত হিসাব" : "Supplier Ledger & Details"}` : "Supplier Details"}
+      >
+        {selectedSupplier && (() => {
+          const m = getSupplierMetrics(selectedSupplier);
 
-            <div className="space-y-4">
-              <div className="p-4 bg-white border border-slate-100 rounded-2xl shadow-sm">
-                <p className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">Contact Information</p>
-                <div className="flex items-center gap-2 text-slate-700">
-                  <Users size={16} className="text-blue-500" />
-                  <span>{selectedSupplier.contact}</span>
-                </div>
-              </div>
-              
-              {selectedSupplier.address && (
-                <div className="p-4 bg-white border border-slate-100 rounded-2xl shadow-sm">
-                  <p className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">Office Address</p>
-                  <div className="flex items-start gap-2 text-slate-700">
-                    <MapPin size={16} className="text-blue-500 mt-1" />
-                    <span>{selectedSupplier.address}</span>
+          return (
+            <div className="space-y-6">
+              {/* Header profile */}
+              <div className="flex items-start justify-between p-4 bg-slate-50 rounded-2xl border border-slate-100">
+                <div className="flex items-center gap-4">
+                  <div className="w-16 h-16 rounded-2xl bg-blue-100 text-blue-600 flex items-center justify-center text-2xl font-black">
+                    <Truck size={32} />
+                  </div>
+                  <div>
+                    <h3 className="text-xl font-black text-slate-900">{selectedSupplier.name}</h3>
+                    <p className="text-xs text-slate-500 font-medium">{selectedSupplier.category || "General Supplier"}</p>
+                    <div className="flex flex-wrap items-center gap-3 mt-1 text-xs text-slate-600">
+                      {(selectedSupplier.contact || selectedSupplier.phone) && (
+                        <span className="flex items-center gap-1 font-semibold text-slate-700">
+                          <Users size={12} className="text-slate-400" />
+                          {selectedSupplier.contact || selectedSupplier.phone}
+                        </span>
+                      )}
+                      {selectedSupplier.address && (
+                        <span className="flex items-center gap-1">
+                          <MapPin size={12} className="text-slate-400" />
+                          {selectedSupplier.address}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
-              )}
+                {m.totalDue > 0 && hasPermission("suppliers", "edit") && (
+                  <button
+                    onClick={() => {
+                      setIsViewModalOpen(false);
+                      handleOpenPayment(selectedSupplier);
+                    }}
+                    className="px-4 py-2 bg-emerald-600 text-white font-bold rounded-xl text-xs hover:bg-emerald-700 transition-all shadow-sm flex items-center gap-1 cursor-pointer"
+                  >
+                    <DollarSign size={14} />
+                    <span>{lang === "bn" ? "বকেয়া পরিশোধ করুন" : "Pay Due"}</span>
+                  </button>
+                )}
+              </div>
+
+              {/* 4 Metrics Stats for this Supplier */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="p-3 bg-white border border-slate-200 rounded-xl">
+                  <p className="text-[10px] font-bold text-slate-400 uppercase">{lang === "bn" ? "মোট ক্রয়" : "Total Purchase"}</p>
+                  <p className="text-base font-black text-slate-900 mt-0.5">{formatCurrency(m.totalPurchase)}</p>
+                </div>
+                <div className="p-3 bg-white border border-slate-200 rounded-xl">
+                  <p className="text-[10px] font-bold text-emerald-600 uppercase">{lang === "bn" ? "মোট পরিশোধ" : "Total Paid"}</p>
+                  <p className="text-base font-black text-emerald-600 mt-0.5">{formatCurrency(m.totalPaid)}</p>
+                </div>
+                <div className="p-3 bg-white border border-slate-200 rounded-xl">
+                  <p className="text-[10px] font-bold text-rose-600 uppercase">{lang === "bn" ? "মোট বকেয়া" : "Current Due"}</p>
+                  <p className="text-base font-black text-rose-600 mt-0.5">{formatCurrency(m.totalDue)}</p>
+                </div>
+                <div className="p-3 bg-white border border-slate-200 rounded-xl">
+                  <p className="text-[10px] font-bold text-blue-600 uppercase">{lang === "bn" ? "যুক্ত প্রোডাক্ট" : "Purchased Items"}</p>
+                  <p className="text-base font-black text-blue-700 mt-0.5">{m.productCount} {lang === "bn" ? "টি" : "items"}</p>
+                </div>
+              </div>
+
+              {/* Purchased Products Table */}
+              <div className="space-y-2">
+                <h4 className="text-xs font-black uppercase text-slate-700 tracking-wider flex items-center gap-1.5">
+                  <Package size={14} className="text-blue-600" />
+                  <span>{lang === "bn" ? "সাপ্লায়ারের কাছ থেকে কেনা প্রোডাক্টসমূহ" : "Purchased Products from this Supplier"}</span>
+                </h4>
+                {m.relatedProducts.length > 0 ? (
+                  <div className="border border-slate-200 rounded-2xl overflow-hidden max-h-56 overflow-y-auto">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-slate-100 text-slate-700 font-bold uppercase text-[10px]">
+                        <tr>
+                          <th className="px-3 py-2">Product Name</th>
+                          <th className="px-3 py-2">Stock</th>
+                          <th className="px-3 py-2">Unit Buy</th>
+                          <th className="px-3 py-2">Total Amount</th>
+                          <th className="px-3 py-2">Paid</th>
+                          <th className="px-3 py-2">Due</th>
+                          <th className="px-3 py-2">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {m.relatedProducts.map((p: any) => {
+                          const pTotal = Number(p.totalPurchaseAmount) || ((Number(p.price) || 0) * (Number(p.quantity) || 0));
+                          const pPaid = p.purchasePaidAmount !== undefined && p.purchasePaidAmount !== null ? Number(p.purchasePaidAmount) : pTotal;
+                          const pDue = Math.max(0, pTotal - pPaid);
+                          const pStatus = pDue <= 0 ? "Paid" : (pPaid > 0 ? "Partially Paid" : "Due");
+
+                          return (
+                            <tr key={p.id} className="hover:bg-slate-50">
+                              <td className="px-3 py-2.5 font-bold text-slate-900">
+                                {p.name}
+                                {p.modelNumber && <span className="block text-[10px] text-slate-400 font-normal">Model: {p.modelNumber}</span>}
+                              </td>
+                              <td className="px-3 py-2.5 font-semibold text-slate-700">{p.quantity}</td>
+                              <td className="px-3 py-2.5 text-slate-600">{formatCurrency(Number(p.price) || 0)}</td>
+                              <td className="px-3 py-2.5 font-bold text-slate-900">{formatCurrency(pTotal)}</td>
+                              <td className="px-3 py-2.5 font-bold text-emerald-600">{formatCurrency(pPaid)}</td>
+                              <td className="px-3 py-2.5 font-bold text-rose-600">{formatCurrency(pDue)}</td>
+                              <td className="px-3 py-2.5">
+                                <span className={cn(
+                                  "px-2 py-0.5 text-[9px] font-black rounded-full uppercase",
+                                  pDue <= 0 ? "bg-emerald-100 text-emerald-700" : (pPaid > 0 ? "bg-amber-100 text-amber-700" : "bg-rose-100 text-rose-700")
+                                )}>
+                                  {pStatus}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-400 italic p-3 bg-slate-50 rounded-xl">
+                    {lang === "bn" ? "এই সাপ্লায়ারের সাথে এখনো কোনো প্রোডাক্ট লিঙ্ক করা হয়নি।" : "No inventory products linked with this supplier yet."}
+                  </p>
+                )}
+              </div>
+
+              {/* Payment History Table (Requirement 2 & 3) */}
+              <div className="space-y-2">
+                <h4 className="text-xs font-black uppercase text-slate-700 tracking-wider flex items-center gap-1.5">
+                  <Receipt size={14} className="text-emerald-600" />
+                  <span>{lang === "bn" ? "পূর্ববর্তী সব পেমেন্টের হিসাব (Payment History)" : "Payment History & Records"}</span>
+                </h4>
+                {m.paymentHistory.length > 0 ? (
+                  <div className="border border-slate-200 rounded-2xl overflow-hidden max-h-48 overflow-y-auto">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-slate-100 text-slate-700 font-bold uppercase text-[10px]">
+                        <tr>
+                          <th className="px-3 py-2">Date</th>
+                          <th className="px-3 py-2">Amount</th>
+                          <th className="px-3 py-2">Method</th>
+                          <th className="px-3 py-2">Reference / Note</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {m.paymentHistory.map((h: any, idx: number) => (
+                          <tr key={h.id || idx} className="hover:bg-slate-50">
+                            <td className="px-3 py-2 font-medium text-slate-600">{h.date || "N/A"}</td>
+                            <td className="px-3 py-2 font-bold text-emerald-600">+{formatCurrency(Number(h.amount) || 0)}</td>
+                            <td className="px-3 py-2 font-semibold text-slate-700">{h.method || "Cash"}</td>
+                            <td className="px-3 py-2 text-slate-500">{h.note || h.productName || "Supplier Payment"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-400 italic p-3 bg-slate-50 rounded-xl">
+                    {lang === "bn" ? "এখনো কোনো আলাদা পেমেন্ট ট্রানজ্যাকশন রেকর্ড নেই।" : "No payment transaction history recorded yet."}
+                  </p>
+                )}
+              </div>
+
+              <div className="pt-2 flex justify-end">
+                <button
+                  onClick={() => setIsViewModalOpen(false)}
+                  className="px-6 py-2.5 bg-slate-900 text-white rounded-xl text-xs font-bold hover:bg-slate-800 transition-all cursor-pointer"
+                >
+                  {lang === "bn" ? "বন্ধ করুন" : "Close"}
+                </button>
+              </div>
             </div>
-            
-            <div className="pt-4 border-t border-slate-100">
-              <button 
-                onClick={() => setIsViewModalOpen(false)}
-                className="w-full py-3 bg-slate-900 text-white rounded-xl font-bold hover:bg-slate-800 transition-all"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        )}
+          );
+        })()}
       </Modal>
 
-      <Modal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} title="Add New Supplier">
-        <form onSubmit={handleAdd} className="space-y-4">
+      {/* Record Payment Modal */}
+      <Modal
+        isOpen={isPaymentModalOpen}
+        onClose={() => setIsPaymentModalOpen(false)}
+        title={paymentSupplier ? `${lang === "bn" ? "সাপ্লায়ার বকেয়া পরিশোধ" : "Record Supplier Payment"} - ${paymentSupplier.name}` : "Record Payment"}
+      >
+        {paymentSupplier && (() => {
+          const m = getSupplierMetrics(paymentSupplier);
+
+          return (
+            <form onSubmit={handleProcessSupplierPayment} className="space-y-4">
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-center justify-between">
+                <div>
+                  <p className="text-xs text-rose-700 font-bold">{lang === "bn" ? "বর্তমান মোট বকেয়া:" : "Current Outstanding Due:"}</p>
+                  <p className="text-lg font-black text-rose-600">{formatCurrency(m.totalDue)}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPaymentAmount(String(m.totalDue))}
+                  className="px-3 py-1 bg-white border border-rose-300 text-rose-700 text-xs font-bold rounded-lg hover:bg-rose-100 transition-colors cursor-pointer"
+                >
+                  {lang === "bn" ? "সম্পূর্ণ বকেয়া পূরণ করুন" : "Pay Full Due"}
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                  {lang === "bn" ? "পরিশোধের পরিমাণ (Payment Amount) *" : "Payment Amount *"}
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  required
+                  value={paymentAmount}
+                  onChange={e => setPaymentAmount(e.target.value)}
+                  placeholder="0.00"
+                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 outline-none text-base font-bold text-slate-900"
+                  autoFocus
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                    {lang === "bn" ? "পেমেন্ট মাধ্যম (Method)" : "Payment Method"}
+                  </label>
+                  <select
+                    value={paymentMethod}
+                    onChange={e => setPaymentMethod(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 outline-none text-xs font-bold text-slate-800"
+                  >
+                    <option value="Cash">Cash (নগদ)</option>
+                    <option value="Bank Transfer">Bank Transfer (ব্যাংক)</option>
+                    <option value="bKash / Mobile Banking">bKash / Mobile Banking</option>
+                    <option value="Cheque">Cheque (চেক)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                    {lang === "bn" ? "পরিশোধের তারিখ (Date)" : "Payment Date"}
+                  </label>
+                  <input
+                    type="date"
+                    value={paymentDate}
+                    onChange={e => setPaymentDate(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 outline-none text-xs text-slate-800"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                  {lang === "bn" ? "নোট / রেফারেন্স (Optional Note)" : "Note / Reference (Optional)"}
+                </label>
+                <input
+                  type="text"
+                  value={paymentNote}
+                  onChange={e => setPaymentNote(e.target.value)}
+                  placeholder={lang === "bn" ? "যেমন: চেক নং #1234 বা ব্যাংক রসিদ" : "e.g. Bank slip #9872"}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 outline-none text-xs text-slate-800"
+                />
+              </div>
+
+              <div className="pt-2 flex items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setIsPaymentModalOpen(false)}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-all cursor-pointer"
+                >
+                  {lang === "bn" ? "বাতিল" : "Cancel"}
+                </button>
+                <button
+                  type="submit"
+                  className="px-6 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-md shadow-emerald-600/20 transition-all cursor-pointer"
+                >
+                  {lang === "bn" ? "পেমেন্ট নিশ্চিত করুন" : "Confirm Payment"}
+                </button>
+              </div>
+            </form>
+          );
+        })()}
+      </Modal>
+
+      {/* Add / Edit Supplier Modal */}
+      <Modal
+        isOpen={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        title={editingSupplier ? (lang === "bn" ? "সাপ্লায়ার তথ্য এডিট করুন" : "Edit Supplier") : (lang === "bn" ? "নতুন সাপ্লায়ার যুক্ত করুন" : "Add New Supplier")}
+      >
+        <form onSubmit={handleSaveSupplier} className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">Supplier Name</label>
-            <input 
-              type="text" required 
-              value={newSupplier.name} onChange={e => setNewSupplier({...newSupplier, name: e.target.value})}
-              className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 outline-none" 
-              placeholder="Enter supplier name"
+            <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+              {lang === "bn" ? "সাপ্লায়ারের নাম (Supplier Name) *" : "Supplier Name *"}
+            </label>
+            <input
+              type="text"
+              required
+              value={newSupplier.name}
+              onChange={e => setNewSupplier({ ...newSupplier, name: e.target.value })}
+              className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500/20 outline-none text-sm font-semibold"
+              placeholder={lang === "bn" ? "যেমন: রহিম ট্রেডার্স বা স্যামসাং বিডি" : "Enter supplier name"}
             />
           </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                {lang === "bn" ? "ক্যাটাগরি (Category)" : "Category"}
+              </label>
+              <input
+                type="text"
+                value={newSupplier.category}
+                onChange={e => setNewSupplier({ ...newSupplier, category: e.target.value })}
+                className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500/20 outline-none text-sm"
+                placeholder="e.g. Electronics, Hardware"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                {lang === "bn" ? "ফোন নম্বর (Phone Number) *" : "Phone Number *"}
+              </label>
+              <input
+                type="text"
+                required
+                value={newSupplier.phone}
+                onChange={e => setNewSupplier({ ...newSupplier, phone: e.target.value, contact: e.target.value })}
+                className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500/20 outline-none text-sm font-semibold"
+                placeholder="017XXXXXXXX"
+              />
+            </div>
+          </div>
+
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">Category</label>
-            <input 
-              type="text" required 
-              value={newSupplier.category} onChange={e => setNewSupplier({...newSupplier, category: e.target.value})}
-              className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 outline-none" 
-              placeholder="e.g. Electronics, Furniture"
+            <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+              {lang === "bn" ? "ইমেইল (Email Address - Optional)" : "Email Address (Optional)"}
+            </label>
+            <input
+              type="email"
+              value={newSupplier.email}
+              onChange={e => setNewSupplier({ ...newSupplier, email: e.target.value })}
+              className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500/20 outline-none text-sm"
+              placeholder="supplier@example.com"
             />
           </div>
+
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">Contact Info</label>
-            <input 
-              type="text" required 
-              value={newSupplier.contact} onChange={e => setNewSupplier({...newSupplier, contact: e.target.value})}
-              className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 outline-none" 
-              placeholder="Phone or Email"
-            />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">Address</label>
-            <textarea 
+            <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+              {lang === "bn" ? "সম্পূর্ণ ঠিকানা (Address)" : "Address"}
+            </label>
+            <textarea
               rows={3}
-              value={newSupplier.address} onChange={e => setNewSupplier({...newSupplier, address: e.target.value})}
-              className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 outline-none resize-none" 
-              placeholder="Enter supplier address"
+              value={newSupplier.address}
+              onChange={e => setNewSupplier({ ...newSupplier, address: e.target.value })}
+              className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500/20 outline-none resize-none text-sm"
+              placeholder={lang === "bn" ? "দোকান / শো-রুম / অফিস ঠিকানা" : "Enter complete office/shop address"}
             />
           </div>
-          <button type="submit" className="w-full py-3 bg-emerald-600 text-white rounded-xl font-bold hover:bg-emerald-700 transition-all mt-4">
-            Save Supplier
-          </button>
+
+          <div className="pt-2 flex items-center justify-end gap-3">
+            <button
+              type="button"
+              onClick={() => setIsModalOpen(false)}
+              className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-all cursor-pointer"
+            >
+              {lang === "bn" ? "বাতিল" : "Cancel"}
+            </button>
+            <button
+              type="submit"
+              className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-md shadow-blue-600/20 transition-all cursor-pointer"
+            >
+              {editingSupplier ? (lang === "bn" ? "সাপ্লায়ার আপডেট করুন" : "Update Supplier") : (lang === "bn" ? "সাপ্লায়ার সেভ করুন" : "Save Supplier")}
+            </button>
+          </div>
         </form>
       </Modal>
     </div>
