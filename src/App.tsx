@@ -9729,7 +9729,7 @@ const Suppliers = ({ data }: any) => {
               {lang === "bn" ? "মোট সাপ্লায়ার" : "Total Suppliers"}
             </p>
             <h3 className="text-2xl font-black text-slate-900 mt-1">
-              {lang === "bn" ? toBengaliNumber(data.suppliers.length) : data.suppliers.length}
+              {lang === "bn" ? toBengaliNumber((data.suppliers || []).length) : (data.suppliers || []).length}
             </h3>
           </div>
           <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center font-bold">
@@ -9827,7 +9827,7 @@ const Suppliers = ({ data }: any) => {
                           className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
                           title="Edit Supplier"
                         >
-                          <Edit3 size={15} />
+                          <Edit size={15} />
                         </button>
                       )}
                       {hasPermission("suppliers", "delete") && (
