@@ -1995,40 +1995,41 @@ const computeSaleItemProfitLoss = (item: any, inventory: any[]) => {
   };
 };
 
+// Helper to determine whether a return/replace record matches a given sale
+const doesReturnMatchSale = (r: any, sale: any): boolean => {
+  if (!r || !sale) return false;
+  const sId = String(sale.id || "").trim().toUpperCase();
+  const sInv = String(sale.invoiceNo || "").trim().toUpperCase();
+  const sInvClean = sInv.replace(/^#/, "").replace(/^INV-/, "").trim();
+
+  const rInv = String(r?.invoiceNo || r?.id || "").trim().toUpperCase();
+  if (!rInv) return false;
+  const rClean = rInv.replace(/^#/, "").replace(/^INV-/, "").trim();
+
+  // Direct match with sale ID
+  if (sId && (rInv === sId || rClean === sId)) return true;
+
+  // Direct match with sale InvoiceNo
+  if (sInv && (rInv === sInv || rClean === sInv || rClean === sInvClean || rInv === sInvClean)) return true;
+
+  // Match with short invoice representations (e.g. #INV-xxxx or xxxx or last 4/6 chars)
+  if (rClean.length > 0 && rClean.length <= 6) {
+    if (sId.length >= 4 && sId.endsWith(rClean)) return true;
+    if (sInvClean.length >= 4 && sInvClean.endsWith(rClean)) return true;
+  }
+
+  return false;
+};
+
 // Helper to determine if a sale is fully returned or refunded
 const isSaleFullyReturned = (sale: any, allReturns: any[]): boolean => {
   if (!sale) return false;
   if (sale.isReturned === true) return true;
   if (sale.paymentStatus === "Refunded" || sale.status === "Refunded") return true;
 
-  const sId = String(sale.id || "").trim().toUpperCase();
-  const sInv = String(sale.invoiceNo || "").trim().toUpperCase();
-  const sSuffix4 = sId.length >= 4 ? sId.slice(-4) : "";
-  const sSuffix6 = sId.length >= 6 ? sId.slice(-6) : "";
-
-  return (allReturns || []).some((r: any) => {
-    if (r?.type !== "Return") return false;
-    const rInv = String(r?.invoiceNo || r?.id || "").trim().toUpperCase();
-    if (!rInv) return false;
-
-    const rClean = rInv.replace("INV-", "").replace("#", "").trim();
-
-    // Direct match with sale ID
-    if (rInv === sId || rClean === sId) return true;
-
-    // Direct match with sale InvoiceNo
-    if (sInv) {
-      const sInvClean = sInv.replace("INV-", "").replace("#", "").trim();
-      if (rInv === sInv || rClean === sInv || rClean === sInvClean || rInv === sInvClean) return true;
-    }
-
-    // Match with short invoice representations (e.g. #INV-xxxx or xxxx or last 4/6 chars)
-    if (sSuffix4 && (rClean === sSuffix4 || rClean.endsWith(sSuffix4) || sId.endsWith(rClean))) return true;
-    if (sSuffix6 && (rClean === sSuffix6 || rClean.endsWith(sSuffix6) || sId.endsWith(rClean))) return true;
-
-    return false;
-  });
+  return (allReturns || []).some((r: any) => r?.type === "Return" && doesReturnMatchSale(r, sale));
 };
+
 const calculateSalesProfitAndLoss = (salesList: any[], inventoryList: any[], returnsList: any[] = []) => {
   let totalSalesProfit = 0;
   let totalSalesLoss = 0;
@@ -2074,6 +2075,97 @@ const calculateSalesProfitAndLoss = (salesList: any[], inventoryList: any[], ret
     totalSalesProfit: Number(totalSalesProfit.toFixed(2)), 
     totalSalesLoss: Number(totalSalesLoss.toFixed(2)), 
     totalSalesGross: Number(totalSalesGross.toFixed(2)) 
+  };
+};
+
+// Unified financial calculator for Dashboard, Daily Stats, and Reports
+// Ensures partial refunds, extra replacement payments, and full returns are applied exactly once
+const calculatePeriodFinancials = (
+  periodSales: any[],
+  inventoryList: any[],
+  periodReturns: any[],
+  periodExpenses: any[],
+  allSales: any[] = [],
+  allReturns: any[] = []
+) => {
+  const effectiveAllReturns = (allReturns && allReturns.length > 0) ? allReturns : (periodReturns || []);
+
+  // 1. Calculate Sales Profit/Loss/Gross for non-fully-returned sales
+  const { totalSalesProfit, totalSalesLoss, totalSalesGross } = calculateSalesProfitAndLoss(
+    periodSales,
+    inventoryList,
+    effectiveAllReturns
+  );
+
+  // 2. Operating Expenses
+  const totalExpenses = (periodExpenses || []).reduce(
+    (acc: number, e: any) => acc + (Number(e?.amount) || 0),
+    0
+  );
+
+  // 3. Deduplicate return records by ID to guarantee a refund is never counted twice
+  const seenReturnIds = new Set<string>();
+  const uniquePeriodReturns = (periodReturns || []).filter((r: any) => {
+    const rid = r?.id ? String(r.id) : '';
+    if (!rid) return true;
+    if (seenReturnIds.has(rid)) return false;
+    seenReturnIds.add(rid);
+    return true;
+  });
+
+  const totalRefunds = Math.abs(
+    uniquePeriodReturns
+      .filter((r: any) => r?.type === 'Return' || (r?.type === 'Replace' && Number(r?.totalAmount) < 0))
+      .reduce((acc: number, r: any) => acc + (Number(r?.totalAmount) || 0), 0)
+  );
+
+  // Exclude Replace adjustments belonging to sales that were subsequently fully returned
+  // (since a full return already neutralizes the entire sale's revenue, profit, and loss to 0)
+  const activeReplaceReturns = uniquePeriodReturns.filter((r: any) => {
+    if (r?.type !== 'Replace') return false;
+    const matchingSale = (allSales || []).find((s: any) => doesReturnMatchSale(r, s));
+    if (matchingSale && isSaleFullyReturned(matchingSale, effectiveAllReturns)) {
+      return false;
+    }
+    return true;
+  });
+
+  const totalExtraIncome = activeReplaceReturns
+    .filter((r: any) => Number(r?.totalAmount) > 0)
+    .reduce((acc: number, r: any) => acc + (Number(r?.totalAmount) || 0), 0);
+
+  const totalReplaceRefunds = Math.abs(
+    activeReplaceReturns
+      .filter((r: any) => Number(r?.totalAmount) < 0)
+      .reduce((acc: number, r: any) => acc + (Number(r?.totalAmount) || 0), 0)
+  );
+
+  const netReplaceIncome = totalExtraIncome - totalReplaceRefunds;
+
+  // 4. Net Revenue: Active Sales Revenue + Net Replacement Income
+  const netRevenue = Math.max(0, totalSalesGross + netReplaceIncome);
+
+  // 5. Net Trading Result (single application of netReplaceIncome — never subtracted twice!)
+  const salesTradingNet = (totalSalesProfit - totalSalesLoss) + netReplaceIncome;
+  const currentProfit = Number(Math.max(0, salesTradingNet).toFixed(2));
+  const currentLoss = Number(Math.max(0, -salesTradingNet).toFixed(2));
+
+  // 6. Final Net Profit = Trading Net Result - Operating Expenses
+  const netProfit = Number((salesTradingNet - totalExpenses).toFixed(2));
+
+  return {
+    totalSalesProfit: Number(totalSalesProfit.toFixed(2)),
+    totalSalesLoss: Number(totalSalesLoss.toFixed(2)),
+    totalSalesGross: Number(totalSalesGross.toFixed(2)),
+    totalExpenses: Number(totalExpenses.toFixed(2)),
+    totalRefunds: Number(totalRefunds.toFixed(2)),
+    totalExtraIncome: Number(totalExtraIncome.toFixed(2)),
+    totalReplaceRefunds: Number(totalReplaceRefunds.toFixed(2)),
+    netReplaceIncome: Number(netReplaceIncome.toFixed(2)),
+    netRevenue: Number(netRevenue.toFixed(2)),
+    currentProfit,
+    currentLoss,
+    netProfit
   };
 };
 
@@ -2162,32 +2254,23 @@ const Dashboard = ({ data, user: propUser }: any) => {
   const filteredExpenses = (data.expenses || []).filter((e: any) => isWithinRange(e?.date));
   const filteredReturns = (data.returns || []).filter((r: any) => isWithinRange(r?.date));
 
-  // 1. Calculate Sales Profit/Loss for the filtered range using authentic product costs
-  // Non-returned sales contribute to profit/loss; refunded/returned sales are cleanly neutralized
-  const { totalSalesProfit, totalSalesLoss, totalSalesGross } = calculateSalesProfitAndLoss(filteredSales, data.inventory, data.returns || filteredReturns);
-
-  // 2. Calculate Expenses, Refunds, and Replace Income/Refund adjustments
-  const totalExpenses = filteredExpenses.reduce((acc: number, e: any) => acc + (Number(e.amount) || 0), 0);
-  const totalRefunds = Math.abs(filteredReturns.filter((r: any) => r.type === 'Return' || (r.type === 'Replace' && Number(r.totalAmount) < 0)).reduce((acc: number, r: any) => acc + (Number(r.totalAmount) || 0), 0));
-  
-  // Replace financial impact: Extra money in (+) vs Refund money out (-)
-  const totalExtraIncome = filteredReturns.filter((r: any) => r.type === 'Replace' && Number(r.totalAmount) > 0).reduce((acc: number, r: any) => acc + (Number(r.totalAmount) || 0), 0);
-  const totalReplaceRefunds = Math.abs(filteredReturns.filter((r: any) => r.type === 'Replace' && Number(r.totalAmount) < 0).reduce((acc: number, r: any) => acc + (Number(r.totalAmount) || 0), 0));
-  const netReplaceIncome = totalExtraIncome - totalReplaceRefunds;
-
-  // Net Revenue represents effective earned sales revenue:
-  // Non-returned sales revenue + net replacement revenue (Extra - Refund)
-  const netRevenue = Math.max(0, totalSalesGross + netReplaceIncome);
-
-  // 3. Current Profit and Current Loss with automatic loss offset
-  // Replace adjustments directly impact profit: Extra Plus increases profit, while subsequent Refund decreases profit!
-  const grossSalesProfit = Math.max(0, totalSalesProfit + netReplaceIncome);
-  const additionalReplaceLoss = netReplaceIncome < 0 ? Math.abs(netReplaceIncome) : 0;
-  const grossSalesLoss = totalSalesLoss + additionalReplaceLoss;
-  const currentProfitDisplay = Math.max(0, grossSalesProfit - grossSalesLoss);
-  const currentLossDisplay = Math.max(0, grossSalesLoss - grossSalesProfit);
-  // Final Net Result: (Current Profit - Current Loss) - operating expenses
-  const finalNetResult = (grossSalesProfit - grossSalesLoss) - totalExpenses;
+  // Unified Dashboard financial calculations (single-pass, zero double-deduction)
+  const {
+    totalExpenses,
+    totalRefunds,
+    netReplaceIncome,
+    netRevenue,
+    currentProfit: currentProfitDisplay,
+    currentLoss: currentLossDisplay,
+    netProfit: finalNetResult
+  } = calculatePeriodFinancials(
+    filteredSales,
+    data.inventory,
+    filteredReturns,
+    filteredExpenses,
+    data.sales || [],
+    data.returns || []
+  );
 
   // Supplier Due Calculation for Dashboard (Requirement 4)
   const totalSupplierDue = (data.inventory || []).reduce((sum: number, p: any) => {
@@ -2231,33 +2314,28 @@ const Dashboard = ({ data, user: propUser }: any) => {
   const dailyStats = chartDates.map(date => {
     const dayReturns = (data.returns || []).filter((r: any) => (r?.date || '').slice(0, 10) === date);
     const daySales = (data.sales || []).filter((s: any) => (s?.date || '').slice(0, 10) === date);
-    const dayPL = calculateSalesProfitAndLoss(daySales, data.inventory, dayReturns);
-    const dProfit = dayPL.totalSalesProfit;
-    const dLoss = dayPL.totalSalesLoss;
-
     const dayExpenses = (data.expenses || []).filter((e: any) => (e?.date || '').slice(0, 10) === date);
-    const dExpenses = dayExpenses.reduce((acc: number, e: any) => acc + (Number(e.amount) || 0), 0);
-    
-    const dRefunds = Math.abs(dayReturns.filter((r: any) => r.type === 'Return' || (r.type === 'Replace' && Number(r.totalAmount) < 0)).reduce((acc: number, r: any) => acc + (Number(r.totalAmount) || 0), 0));
-    const dExtraInc = dayReturns.filter((r: any) => r.type === 'Replace' && Number(r.totalAmount) > 0).reduce((acc: number, r: any) => acc + (Number(r.totalAmount) || 0), 0);
-    const dReplaceRefunds = Math.abs(dayReturns.filter((r: any) => r.type === 'Replace' && Number(r.totalAmount) < 0).reduce((acc: number, r: any) => acc + (Number(r.totalAmount) || 0), 0));
-    const netDayReplace = dExtraInc - dReplaceRefunds;
 
-    // Gross Daily Profit vs Gross Daily Loss
-    const dayProfitDisplay = Math.max(0, dProfit + netDayReplace);
-    const additionalDayLoss = netDayReplace < 0 ? Math.abs(netDayReplace) : 0;
-    const dayLossDisplay = dLoss + dExpenses + additionalDayLoss;
-    const netDay = dayProfitDisplay - dayLossDisplay;
+    const dayFin = calculatePeriodFinancials(
+      daySales,
+      data.inventory,
+      dayReturns,
+      dayExpenses,
+      data.sales || [],
+      data.returns || []
+    );
+
+    const dayLossDisplay = dayFin.currentLoss + dayFin.totalExpenses;
 
     return {
       date: date.split('-').slice(1).join('/'),
       fullDate: date,
-      profit: parseFloat(dayProfitDisplay.toFixed(2)),
+      profit: dayFin.currentProfit,
       loss: -parseFloat(dayLossDisplay.toFixed(2)),
-      salesProfit: parseFloat(dProfit.toFixed(2)),
-      salesLoss: parseFloat(dLoss.toFixed(2)),
-      expenses: parseFloat(dExpenses.toFixed(2)),
-      net: parseFloat(netDay.toFixed(2)),
+      salesProfit: dayFin.totalSalesProfit,
+      salesLoss: dayFin.totalSalesLoss,
+      expenses: dayFin.totalExpenses,
+      net: dayFin.netProfit,
     };
   });
 
@@ -2816,7 +2894,10 @@ const Dashboard = ({ data, user: propUser }: any) => {
                             return <div className="text-[11px] font-bold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded mt-0.5 w-fit">{lang === 'bn' ? 'ফেরত (৳০ লাভ)' : 'Returned (৳0)'}</div>;
                           }
                           const sPL = calculateSalesProfitAndLoss([item], data.inventory, data.returns);
-                          const net = sPL.totalSalesProfit - sPL.totalSalesLoss;
+                          const itemReplaceAdj = (data.returns || [])
+                            .filter((r: any) => r?.type === 'Replace' && doesReturnMatchSale(r, item))
+                            .reduce((acc: number, r: any) => acc + (Number(r.totalAmount) || 0), 0);
+                          const net = (sPL.totalSalesProfit - sPL.totalSalesLoss) + itemReplaceAdj;
                           if (net > 0) {
                             return <div className="text-[11px] font-bold text-emerald-600">+{formatCurrency(net)} {lang === 'bn' ? 'লাভ' : 'Profit'}</div>;
                           }
@@ -8050,7 +8131,10 @@ const Sales = ({ data }: any) => {
                         return <div className="text-[11px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded mt-1 w-fit">Refunded / Returned (৳0)</div>;
                       }
                       const sPL = calculateSalesProfitAndLoss([item], data.inventory, data.returns);
-                      const net = sPL.totalSalesProfit - sPL.totalSalesLoss;
+                      const itemReplaceAdj = (data.returns || [])
+                        .filter((r: any) => r?.type === 'Replace' && doesReturnMatchSale(r, item))
+                        .reduce((acc: number, r: any) => acc + (Number(r.totalAmount) || 0), 0);
+                      const net = (sPL.totalSalesProfit - sPL.totalSalesLoss) + itemReplaceAdj;
                       if (net > 0) {
                         return <div className="text-[11px] font-bold text-emerald-600 mt-1">+{formatCurrency(net)} Profit</div>;
                       }
@@ -11106,36 +11190,43 @@ const Reports = ({ data, user: propUser }: any) => {
   const filteredExpenses = data.expenses.filter((e: any) => isWithinRange(e.date));
   const filteredReturns = (data.returns || []).filter((r: any) => isWithinRange(r.date));
 
-  // Consistent calculations matching Dashboard
-  // Returned sales are fully neutralized from sales profit and loss calculations
-  const { totalSalesProfit, totalSalesLoss, totalSalesGross } = calculateSalesProfitAndLoss(filteredSales, data.inventory, data.returns || filteredReturns);
+  // Consistent calculations matching Dashboard via shared financial helper
+  const {
+    totalExpenses,
+    totalRefunds,
+    totalExtraIncome,
+    totalReplaceRefunds,
+    netReplaceIncome,
+    netRevenue: totalRevenue,
+    currentProfit,
+    currentLoss,
+    netProfit
+  } = calculatePeriodFinancials(
+    filteredSales,
+    data.inventory,
+    filteredReturns,
+    filteredExpenses,
+    data.sales || [],
+    data.returns || []
+  );
 
-  const totalExpenses = filteredExpenses.reduce((acc: number, e: any) => acc + (Number(e.amount) || 0), 0);
-  const totalRefunds = Math.abs(filteredReturns.filter((r: any) => r.type === 'Return' || (r.type === 'Replace' && Number(r.totalAmount) < 0)).reduce((acc: number, r: any) => acc + (Number(r.totalAmount) || 0), 0));
-  
-  // Replace financial impact: Extra money in (+) vs Refund money out (-)
-  const totalExtraIncome = filteredReturns.filter((r: any) => r.type === 'Replace' && Number(r.totalAmount) > 0).reduce((acc: number, r: any) => acc + (Number(r.totalAmount) || 0), 0);
-  const totalReplaceRefunds = Math.abs(filteredReturns.filter((r: any) => r.type === 'Replace' && Number(r.totalAmount) < 0).reduce((acc: number, r: any) => acc + (Number(r.totalAmount) || 0), 0));
-  const netReplaceIncome = totalExtraIncome - totalReplaceRefunds;
-
-  // Net Revenue represents effective earned sales revenue:
-  // Non-returned sales revenue + net replacement revenue (Extra - Refund)
-  const totalRevenue = Math.max(0, totalSalesGross + netReplaceIncome);
-
-  // Consistent calculation reflecting Profit and Loss with automatic loss coverage offset
-  const grossSalesProfit = Math.max(0, totalSalesProfit + netReplaceIncome);
-  const additionalReplaceLoss = netReplaceIncome < 0 ? Math.abs(netReplaceIncome) : 0;
-  const grossSalesLoss = totalSalesLoss + additionalReplaceLoss;
-  const currentProfit = Math.max(0, grossSalesProfit - grossSalesLoss);
-  const currentLoss = Math.max(0, grossSalesLoss - grossSalesProfit);
-  const finalNet = (grossSalesProfit - grossSalesLoss) - totalExpenses;
-  const netProfit = finalNet;
-
-  // Group sales by date for a simple chart
-  const salesByDate = data.sales.reduce((acc: any, s: any) => {
-    acc[s.date] = (acc[s.date] || 0) + s.total;
+  // Group active sales by date for chart (excluding fully returned sales & applying partial refunds)
+  const salesByDate = (data.sales || []).reduce((acc: any, s: any) => {
+    if (isSaleFullyReturned(s, data.returns || [])) return acc;
+    acc[s.date] = (acc[s.date] || 0) + (Number(s.total) || 0);
     return acc;
   }, {});
+  (data.returns || []).forEach((r: any) => {
+    if (r?.type !== 'Replace' || !r?.date) return;
+    const matchingSale = (data.sales || []).find((s: any) => doesReturnMatchSale(r, s));
+    if (matchingSale && isSaleFullyReturned(matchingSale, data.returns || [])) return;
+    accReplaceDate(salesByDate, r.date, Number(r.totalAmount) || 0);
+  });
+  function accReplaceDate(map: any, dt: string, amt: number) {
+    if (map[dt] !== undefined) {
+      map[dt] = Math.max(0, map[dt] + amt);
+    }
+  }
 
   const chartData = Object.entries(salesByDate)
     .sort((a, b) => new Date(a[0]).getTime() - new Date(b[0]).getTime())
@@ -11572,7 +11663,7 @@ const Reports = ({ data, user: propUser }: any) => {
                 <div key={date} className="flex-1 flex flex-col items-center gap-2 group relative">
                   <div 
                     className="w-full bg-emerald-500 rounded-t-lg transition-all hover:bg-emerald-600" 
-                    style={{ height: `${(amount / Math.max(...Object.values(salesByDate) as number[])) * 100}%` }}
+                    style={{ height: `${(amount / Math.max(...(Object.values(salesByDate) as number[]), 1)) * 100}%` }}
                   >
                     <div className="absolute -top-8 left-1/2 -translate-x-1/2 bg-slate-900 text-white text-[10px] px-2 py-1 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap">
                       {formatCurrency(amount, 0)}
