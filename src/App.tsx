@@ -6018,7 +6018,17 @@ const InvoiceContent = ({ sale, user, contentRef }: { sale: any, user: any, cont
                       {item.productName}
                     </div>
                     <div className="text-xs" style={{ color: '#64748b', fontSize: '0.75rem' }}>Category: {item.productCategory}</div>
-                    {item.serialNumber && <div className="text-xs font-mono" style={{ color: '#059669', fontSize: '0.75rem' }}>SN: {item.serialNumber}</div>}
+                    {item.modelNumber && String(item.modelNumber).trim() !== '' && (
+                      <div className="text-xs" style={{ color: '#475569', fontSize: '0.75rem', marginTop: '2px' }}>
+                        <span style={{ color: '#64748b', fontWeight: 600 }}>Model No:</span> {item.modelNumber}
+                      </div>
+                    )}
+                    {item.countryOfOrigin && String(item.countryOfOrigin).trim() !== '' && (
+                      <div className="text-xs" style={{ color: '#475569', fontSize: '0.75rem', marginTop: '1px' }}>
+                        <span style={{ color: '#64748b', fontWeight: 600 }}>Country of Origin:</span> {item.countryOfOrigin}
+                      </div>
+                    )}
+                    {item.serialNumber && <div className="text-xs font-mono" style={{ color: '#059669', fontSize: '0.75rem', marginTop: '2px' }}>SN: {item.serialNumber}</div>}
                     {Number(item.taxPercent) > 0 && (
                       <div className="text-[11px] font-semibold" style={{ color: '#059669', fontSize: '0.75rem' }}>
                         Tax: {item.taxPercent}%
@@ -6043,7 +6053,17 @@ const InvoiceContent = ({ sale, user, contentRef }: { sale: any, user: any, cont
                       {sale.productName}
                     </div>
                     <div className="text-xs" style={{ color: '#64748b', fontSize: '0.75rem' }}>Category: {sale.productCategory}</div>
-                    {sale.serialNumber && <div className="text-xs font-mono" style={{ color: '#059669', fontSize: '0.75rem' }}>SN: {sale.serialNumber}</div>}
+                    {sale.modelNumber && String(sale.modelNumber).trim() !== '' && (
+                      <div className="text-xs" style={{ color: '#475569', fontSize: '0.75rem', marginTop: '2px' }}>
+                        <span style={{ color: '#64748b', fontWeight: 600 }}>Model No:</span> {sale.modelNumber}
+                      </div>
+                    )}
+                    {sale.countryOfOrigin && String(sale.countryOfOrigin).trim() !== '' && (
+                      <div className="text-xs" style={{ color: '#475569', fontSize: '0.75rem', marginTop: '1px' }}>
+                        <span style={{ color: '#64748b', fontWeight: 600 }}>Country of Origin:</span> {sale.countryOfOrigin}
+                      </div>
+                    )}
+                    {sale.serialNumber && <div className="text-xs font-mono" style={{ color: '#059669', fontSize: '0.75rem', marginTop: '2px' }}>SN: {sale.serialNumber}</div>}
                   </td>
                   <td style={{ padding: '1rem 0', textAlign: 'center', color: '#334155', fontWeight: 'bold' }}>{saleQty}</td>
                   <td style={{ padding: '1rem 0', textAlign: 'right', color: '#334155' }}>{formatCurrency(unitPrice)}</td>
@@ -6926,6 +6946,8 @@ const Sales = ({ data }: any) => {
     items: [{ 
       productId: '', 
       productCategory: '', 
+      modelNumber: '',
+      countryOfOrigin: '',
       serialNumber: '', 
       quantity: '1', 
       unitPrice: 0,
@@ -7297,6 +7319,8 @@ const Sales = ({ data }: any) => {
       const bPrice = prod ? parseBanglaFloat(prod.price, 0) : 0;
       return {
         ...item,
+        modelNumber: String(item.modelNumber || prod?.modelNumber || '').trim(),
+        countryOfOrigin: String(item.countryOfOrigin || prod?.countryOfOrigin || '').trim(),
         quantity: qty,
         unitPrice: uPrice,
         buyPrice: bPrice,
@@ -7508,6 +7532,8 @@ const Sales = ({ data }: any) => {
         productCategory: matchedProduct.category || '',
         productName: matchedProduct.name,
         brand: matchedProduct.brand || '',
+        modelNumber: matchedProduct.modelNumber || '',
+        countryOfOrigin: matchedProduct.countryOfOrigin || '',
         serialNumber: matchedSerial,
         quantity: '1',
         unitPrice: matchedProduct.price,
@@ -7578,6 +7604,8 @@ const Sales = ({ data }: any) => {
         productCategory: matchedProduct.category || '',
         productName: matchedProduct.name,
         brand: matchedProduct.brand || '',
+        modelNumber: matchedProduct.modelNumber || '',
+        countryOfOrigin: matchedProduct.countryOfOrigin || '',
         serialNumber: '',
         quantity: '1',
         unitPrice: matchedProduct.price,
@@ -7664,6 +7692,8 @@ const Sales = ({ data }: any) => {
       items: [...newSale.items, { 
         productId: '', 
         productCategory: '', 
+        modelNumber: '',
+        countryOfOrigin: '',
         serialNumber: '', 
         quantity: '1', 
         unitPrice: 0,
@@ -7692,12 +7722,16 @@ const Sales = ({ data }: any) => {
       item.brand = '';
       item.productId = '';
       item.productName = '';
+      item.modelNumber = '';
+      item.countryOfOrigin = '';
       item.total = '0';
       item.buyPrice = 0;
       item.unitPrice = 0;
     } else if (field === 'brand') {
       item.productId = '';
       item.productName = '';
+      item.modelNumber = '';
+      item.countryOfOrigin = '';
       item.total = '0';
       item.buyPrice = 0;
       item.unitPrice = 0;
@@ -7708,12 +7742,16 @@ const Sales = ({ data }: any) => {
         item.productName = product.name;
         item.brand = product.brand || item.brand || '';
         item.productCategory = product.category || item.productCategory || '';
+        item.modelNumber = product.modelNumber || '';
+        item.countryOfOrigin = product.countryOfOrigin || '';
         item.buyPrice = product.price;
         item.unitPrice = product.price;
         item.total = calculateItemPriceWithTax(product.price, item.quantity, item.taxPercent);
       } else {
         item.productId = '';
         item.productName = '';
+        item.modelNumber = '';
+        item.countryOfOrigin = '';
         item.buyPrice = 0;
         item.unitPrice = 0;
         item.total = '0';
@@ -7873,6 +7911,8 @@ const Sales = ({ data }: any) => {
           : (prod ? parseBanglaFloat(prod.price, 0) : 0);
         return {
           ...item,
+          modelNumber: String(item.modelNumber || '').trim(),
+          countryOfOrigin: String(item.countryOfOrigin || '').trim(),
           quantity: qty,
           unitPrice: uPrice,
           buyPrice: bPrice,
@@ -7951,6 +7991,8 @@ const Sales = ({ data }: any) => {
       items: [{ 
         productId: '', 
         productCategory: '', 
+        modelNumber: '',
+        countryOfOrigin: '',
         serialNumber: '', 
         quantity: '1', 
         unitPrice: 0,
@@ -8633,8 +8675,53 @@ const Sales = ({ data }: any) => {
                       </div>
                     </div>
 
-                    {/* Bottom Row: Quantity, Buy Price, Unit Price, Tax %, Serial Number */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                    {/* Middle Row: Product Model Number, Country of Origin, Serial Number */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
+                          Product Model Number
+                        </label>
+                        <input
+                          type="text"
+                          list="sale-model-list"
+                          value={item.modelNumber || ''}
+                          onChange={(e) => updateItem(index, 'modelNumber', e.target.value)}
+                          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500/20 outline-none font-medium text-slate-800"
+                          placeholder={lang === 'bn' ? 'যেমন: SM-S918B / HP-15s' : 'e.g. SM-S918B / HP-15s'}
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
+                          Country of Origin
+                        </label>
+                        <input
+                          type="text"
+                          list="sale-origin-list"
+                          value={item.countryOfOrigin || ''}
+                          onChange={(e) => updateItem(index, 'countryOfOrigin', e.target.value)}
+                          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500/20 outline-none font-medium text-slate-800"
+                          placeholder={lang === 'bn' ? 'যেমন: Japan, China, Bangladesh' : 'e.g. Japan, China, Bangladesh'}
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
+                          Serial Number (Optional)
+                        </label>
+                        <input 
+                          type="text"
+                          list="serial-list"
+                          value={item.serialNumber}
+                          onChange={(e) => updateItem(index, 'serialNumber', e.target.value)}
+                          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500/20 outline-none"
+                          placeholder="SN-XXXXX"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Bottom Row: Quantity, Buy Price, Unit Price, Tax % */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                       <div>
                         <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
                           Quantity
@@ -8710,25 +8797,6 @@ const Sales = ({ data }: any) => {
                             </button>
                           ))}
                         </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
-                          Serial Number (Optional)
-                        </label>
-                        <input 
-                          type="text"
-                          list="serial-list"
-                          value={item.serialNumber}
-                          onChange={(e) => updateItem(index, 'serialNumber', e.target.value)}
-                          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500/20 outline-none"
-                          placeholder="SN-XXXXX"
-                        />
-                        <datalist id="serial-list">
-                          {Array.from(new Set(data.sales.flatMap((s: any) => (s.items || []).map((i: any) => i.serialNumber)).filter(Boolean))).map((sn: any) => (
-                            <option key={sn} value={sn} />
-                          ))}
-                        </datalist>
                       </div>
                     </div>
 
@@ -8813,6 +8881,28 @@ const Sales = ({ data }: any) => {
                 );
               })}
             </div>
+            <datalist id="sale-model-list">
+              {Array.from(new Set([
+                ...(data.inventory || []).map((p: any) => p?.modelNumber),
+                ...(data.sales || []).flatMap((s: any) => (s?.items || []).map((i: any) => i?.modelNumber))
+              ].filter((v: any) => v && String(v).trim() !== ''))).map((m: any) => (
+                <option key={String(m)} value={String(m)} />
+              ))}
+            </datalist>
+            <datalist id="sale-origin-list">
+              {Array.from(new Set([
+                'Bangladesh', 'China', 'Japan', 'South Korea', 'USA', 'Germany', 'India', 'Taiwan', 'Vietnam', 'Malaysia', 'Thailand', 'Italy', 'United Kingdom', 'France', 'Singapore', 'Indonesia', 'Turkey', 'UAE',
+                ...(data.inventory || []).map((p: any) => p?.countryOfOrigin),
+                ...(data.sales || []).flatMap((s: any) => (s?.items || []).map((i: any) => i?.countryOfOrigin))
+              ].filter((v: any) => v && String(v).trim() !== ''))).map((country: any) => (
+                <option key={String(country)} value={String(country)} />
+              ))}
+            </datalist>
+            <datalist id="serial-list">
+              {Array.from(new Set((data.sales || []).flatMap((s: any) => (s?.items || []).map((i: any) => i?.serialNumber)).filter(Boolean))).map((sn: any) => (
+                <option key={String(sn)} value={String(sn)} />
+              ))}
+            </datalist>
           </div>
 
           <div className="pt-4 border-t border-slate-100">
